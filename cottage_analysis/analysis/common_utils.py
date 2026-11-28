@@ -98,6 +98,13 @@ def iterate_fit(
         popt_best: best parameters
         rsq_best: best R squared
 
+    Note:
+        A restart for which `curve_fit` does not converge (`RuntimeError`, e.g. "the
+        maximum number of function evaluations is exceeded") is skipped with a warning
+        and the best of the other restarts is returned. The starting points are drawn
+        before each fit, so skipping one does not change those of the other restarts.
+        If no restart converges, `popt_best` is all NaN and `rsq_best` is NaN.
+
     """
     popt_arr = []
     rsq_arr = []
@@ -164,9 +171,15 @@ def iterate_fit(
                 ),
                 p0=p0,
             )
-        except RuntimeError:
-            if verbose:
-                print(f"Iteration {i_iter}, curve_fit failed to converge, skipping")
+        except RuntimeError as err:
+            # curve_fit did not converge from this starting point: keep the other
+            # restarts instead of failing the whole fit (and the session with it)
+            warnings.warn(
+                f"iterate_fit: restart {i_iter + 1}/{niter} did not converge and is "
+                f"skipped ({err})",
+                RuntimeWarning,
+                stacklevel=2,
+            )
             continue
 
         pred = func(np.array(X), *popt)
@@ -176,6 +189,7 @@ def iterate_fit(
         if verbose:
             print(f"Iteration {i_iter}, R^2 = {r_sq}")
     if not popt_arr:
+        # no restart converged
         return np.full(len(lower_bounds), np.nan), np.nan
     idx_best = np.argmax(np.array(rsq_arr))
     popt_best = popt_arr[idx_best]
