@@ -923,8 +923,11 @@ def plot_preferred_depth_hist(
         fontsize=fontsize_dict["tick"],
     )
 
-    plt.ylim([0, np.round(np.max(n), 2)])
-    plt.yticks([0, np.round(np.max(n), 2)], fontsize=fontsize_dict["tick"])
+    # The top tick is the tallest bar rounded to 2 decimals. The axis goes at least to
+    # the tallest bar, so that a bar just above the tick (rounded down) is not clipped.
+    ytick_max = np.round(np.max(n), 2)
+    plt.ylim([0, max(ytick_max, np.max(n))])
+    plt.yticks([0, ytick_max], fontsize=fontsize_dict["tick"])
     plotting_utils.despine()
 
 
