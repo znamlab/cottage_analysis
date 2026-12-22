@@ -797,6 +797,7 @@ def regenerate_frames_all_recordings(
         )
 
         # Regenerate frames for this trial
+        # Diameter in degrees: OriginalSize is the sphere radius / depth, 0.087 for 10 deg
         sphere_size = (
             10
             * (vs_df.OriginalSize.unique()[~np.isnan(vs_df.OriginalSize.unique())][0])
