@@ -4,6 +4,12 @@ from tqdm import tqdm
 
 print = partial(print, flush=True)
 
+# Angle from straight ahead (degrees) below which spheres are invisible and above which
+# they are fully visible, in the recordings made since February 2025 (0.36 and 0.45 rad
+# in `CreateFadingInOut.cs` of vis-stim-depth). In older recordings spheres only fade
+# with time, wherever they are on the screen.
+BINOCULAR_FADE_2025 = (np.degrees(0.36), np.degrees(0.45))
+
 
 def cartesian_to_spherical(x, y, z):
     """Transform cartesian X, Y, Z bonsai coordinate to spherical
@@ -30,6 +36,26 @@ def cartesian_to_spherical(x, y, z):
     return radius, azimuth, elevation
 
 
+def _unit_vectors(azimuth, elevation):
+    """Unit vectors pointing to azimuth (0 in front, clockwise) and elevation (radians)
+
+    Args:
+        azimuth (np.array): azimuths, 1D
+        elevation (np.array): elevations, same shape as azimuth
+
+    Returns:
+        vectors (np.array): x (right), y (up), z (front) directions, (n, 3)
+    """
+    return np.stack(
+        [
+            np.sin(azimuth) * np.cos(elevation),
+            np.sin(elevation),
+            np.cos(azimuth) * np.cos(elevation),
+        ],
+        axis=1,
+    )
+
+
 def draw_spheres(
     sphere_x,
     sphere_y,
@@ -39,11 +65,23 @@ def draw_spheres(
     sphere_size=10,
     azimuth_limits=(-120, 120),
     elevation_limits=(-40, 40),
+    supersample=1,
+    fade_angles=None,
 ):
     """Recreate stimulus for a single frame from corrected sphere position
 
     Given the positions of the spheres relative to the mouse and the corridor depth,
     recreate a single frame
+
+    Pixel `i` covers `[i, i + 1) * resolution` from the lower limit of the display. By
+    default it is sampled at its centre only, and spheres smaller than a pixel can fall
+    between samples. With `supersample` > 1, it is sampled on a regular grid of
+    `supersample` x `supersample` points and the output is the fraction of these points
+    covered by spheres.
+
+    With `fade_angles`, spheres near straight ahead are grey as in the stimulus: the
+    value of a sphere is its contrast, 0 below the first angle and increasing linearly to
+    1 at the second. Where spheres overlap, the highest contrast is used.
 
     Args:
         sphere_x (np.array): X positions for all spheres on the frame
@@ -51,14 +89,24 @@ def draw_spheres(
         sphere_z (np.array): Z positions for all spheres on the frame
         depth (float): Depth for that corridor. Used for size adjustement
         resolution (float): size of a pixel in degrees
-        sphere_size (float): size of a sphere in degrees
+        sphere_size (float): diameter of a sphere at closest approach, in degrees
         azimuth_limits ([float, float]): Minimum and maximum azimuth of the display
         elevation_limits ([float, float]): Minimum and maximum elevation of the display
+        supersample (int): number of samples per pixel along each axis. Defaults to 1.
+        fade_angles ([float, float]): angles from straight ahead (degrees) at which
+            spheres start to appear and are fully visible, e.g. `BINOCULAR_FADE_2025`.
+            Defaults to None, all spheres are fully visible.
 
     Returns:
         virtual_screen (np.array): an array of [elevation, azimuth] with spheres added.
+            Boolean if `supersample` is 1 and `fade_angles` is None, otherwise mean
+            sphere contrast in each pixel (fraction covered if there is no fade).
+        n_spheres (int): number of spheres with their centre on the screen.
 
     """
+
+    if not isinstance(supersample, (int, np.integer)) or supersample < 1:
+        raise ValueError(f"supersample must be a positive integer, not {supersample!r}")
 
     radius, azimuth, elevation = cartesian_to_spherical(sphere_x, sphere_y, sphere_z)
     # we switch from trigo circle, counterclockwise with 0 on the right to azimuth,
@@ -79,20 +127,36 @@ def draw_spheres(
     if not np.any(in_screen):
         return None, 0
 
-    # convert `in_screen` spheres in pixel space
-    az_on_screen = (az_compas[in_screen] - azimuth_limits[0]) / resolution
-    el_on_screen = (elevation[in_screen] - elevation_limits[0]) / resolution
     if np.any(radius[in_screen] < depth * 0.95):  # allow 5% of rounding error
         raise ValueError("Radius values are too small compared to depth")
-    size = depth / radius[in_screen] * sphere_size / resolution
+    # `sphere_size` is a diameter, we need the angular radius
+    angular_radius = np.radians(depth / radius[in_screen] * sphere_size / 2)
 
-    xx, yy = np.meshgrid(np.arange(azi_n), np.arange(ele_n))
-    xx = np.outer(xx.reshape(-1), np.ones(len(az_on_screen)))
-    yy = np.outer(yy.reshape(-1), np.ones(len(el_on_screen)))
-    ok = (xx - az_on_screen) ** 2 + (yy - el_on_screen) ** 2 - size**2
-    ok = ok <= 0
+    # A pixel is in a sphere if the angle between their directions is less than the
+    # angular radius. Distances in azimuth/elevation would make spheres too narrow away
+    # from the horizon, where a degree of azimuth is less than a degree of visual angle.
+    step = resolution / supersample
+    azi_px = azimuth_limits[0] + (np.arange(azi_n * supersample) + 0.5) * step
+    ele_px = elevation_limits[0] + (np.arange(ele_n * supersample) + 0.5) * step
+    azi_px, ele_px = np.radians(azi_px), np.radians(ele_px)
+    azi_px, ele_px = np.meshgrid(azi_px, ele_px)
+    pixels = _unit_vectors(azi_px.reshape(-1), ele_px.reshape(-1))
+    spheres = _unit_vectors(
+        np.radians(az_compas[in_screen]), np.radians(elevation[in_screen])
+    )
+    ok = pixels @ spheres.T >= np.cos(angular_radius)
+    if fade_angles is None:
+        frame = np.any(ok, axis=1)
+    else:
+        start, stop = fade_angles
+        # z component of the unit vector is the cosine of the angle from straight ahead
+        angle = np.degrees(np.arccos(np.clip(spheres[:, 2], -1, 1)))
+        contrast = np.clip((angle - start) / (stop - start), 0, 1)
+        frame = np.max(ok * contrast, axis=1)
     # When plotting output, the origin (for lowest azimuth and elevation) is at lower left
-    frame = np.any(ok, axis=1).reshape((ele_n, azi_n))
+    frame = frame.reshape((ele_n * supersample, azi_n * supersample))
+    if supersample > 1:
+        frame = frame.reshape(ele_n, supersample, azi_n, supersample).mean(axis=(1, 3))
     return frame, np.sum(in_screen)
 
 
@@ -147,10 +211,12 @@ def regenerate_frames(
     azimuth_limits=(-120, 120),
     elevation_limits=(-40, 40),
     verbose=False,
-    output_datatype="int16",
+    output_datatype=None,
     output=None,
     return_sphere_number=False,
     separate_depths=None,
+    supersample=1,
+    fade_angles=None,
 ):
     """Regenerate frames of sphere stimulus
 
@@ -166,19 +232,24 @@ def regenerate_frames(
         time_column (str): Name of the column containing timing information in
             dataframes (Default: 'HarpTime')
         resolution (float): size of a pixel in degrees
-        sphere_size (float): size of a sphere in degrees
+        sphere_size (float): diameter of a sphere at closest approach, in degrees
         azimuth_limits ([float, float]): Minimum and maximum azimuth of the display
         elevation_limits ([float, float]): Minimum and maximum elevation of the display
         verbose (bool): Print information
         output_datatype (type): datatype of the output. Use bool to have binary
-            sphere/no sphere output. int for seeing sphere overlap. Not used if output
-            is provided
+            sphere/no sphere output. Not used if output is provided. Defaults to None,
+            "float32" if frames are not binary (`supersample` > 1 or `fade_angles`),
+            "int16" otherwise.
         output (np.array): Array to add output. Will be done inplace
         return_sphere_number (bool): If True, return the number of spheres on screen for
             each frame. Defaults to False.
         separate_depths (list): List of depths to separate. If None, all depths are
             put on the same frame. Defaults to None.
-
+        supersample (int): number of samples per pixel along each axis, see
+            `draw_spheres`. If more than 1, the output is the fraction of each pixel
+            covered by spheres and must have a floating point datatype. Defaults to 1.
+        fade_angles ([float, float]): fade of the spheres near straight ahead, see
+            `draw_spheres`. Also needs a floating point datatype. Defaults to None.
 
     Returns:
         virtual_screen (np.array): an array of [elevation, azimuth] with spheres added.
@@ -199,8 +270,16 @@ def regenerate_frames(
     if separate_depths is not None:
         ndepths = len(separate_depths)
         out_shape = (ndepths,) + out_shape
+    is_binary = supersample == 1 and fade_angles is None
+    if output_datatype is None:
+        output_datatype = "int16" if is_binary else "float32"
+    dtype = np.dtype(output_datatype) if output is None else output.dtype
+    if not is_binary and not np.issubdtype(dtype, np.floating):
+        raise ValueError(
+            "Output must be floating point with supersample > 1 or fade_angles"
+        )
     if output is None:
-        output = np.zeros(out_shape, dtype=output_datatype)
+        output = np.zeros(out_shape, dtype=dtype)
     else:
         assert output.shape == out_shape
     if return_sphere_number:
@@ -274,6 +353,8 @@ def regenerate_frames(
                 sphere_size=float(sphere_size),
                 azimuth_limits=np.array(azimuth_limits, dtype=float),
                 elevation_limits=np.array(elevation_limits, dtype=float),
+                supersample=supersample,
+                fade_angles=fade_angles,
             )
             if return_sphere_number:
                 if separate_depths is not None:
