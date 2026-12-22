@@ -43,6 +43,7 @@ def fit_session_rfs(
     check_nrois=True,
     use_col="dffs",
     supersample=1,
+    fade_angles=None,
 ):
     """RF fits of one session, as in the analysis pipeline.
 
@@ -64,6 +65,8 @@ def fit_session_rfs(
             Defaults to "dffs".
         supersample (int): number of stimulus samples per 5 deg pixel along each axis,
             see `spheres.regenerate_frames_all_recordings`. Defaults to 1.
+        fade_angles ([float, float]): fade of the spheres near straight ahead, see
+            `spheres.regenerate_frames_all_recordings`. Defaults to None.
 
     Returns:
         pd.DataFrame: neurons_df with the RF columns.
@@ -92,6 +95,7 @@ def fit_session_rfs(
             resolution=5,
             add_spikes=use_col == "spks",
             supersample=supersample,
+            fade_angles=fade_angles,
         )
 
         print(f"Fitting RF{sfx}...")

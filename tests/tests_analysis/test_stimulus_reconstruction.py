@@ -2,7 +2,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from cottage_analysis.analysis.spheres import spheres
 from cottage_analysis.analysis.spheres.stimulus_reconstruction import (
+    BINOCULAR_FADE_2025,
     draw_spheres,
     regenerate_frames,
 )
@@ -87,7 +89,44 @@ def test_overlapping_spheres_are_not_summed():
     np.testing.assert_array_equal(frame, single)
 
 
-def test_regenerate_frames_supersample():
+@pytest.mark.parametrize("supersample", [0, -1, 2.5])
+def test_supersample_must_be_a_positive_integer(supersample):
+    with pytest.raises(ValueError, match="positive integer"):
+        _draw((40, 0, 0), 40, resolution=5, supersample=supersample)
+
+
+@pytest.mark.parametrize("supersample", [1, 5])
+def test_fade_near_straight_ahead(supersample):
+    """Contrast is 0 below 0.36 rad from straight ahead and 1 above 0.45 rad."""
+    kwargs = dict(resolution=1, supersample=supersample)
+    # (sphere elevation, not only azimuth, counts for the angle)
+    for angle, elevation, expected in [
+        (0.35, 0, 0),
+        (0.405, 0, 0.5),
+        (0.46, 0, 1),
+        (0.405, 15, 0.5),
+        (2, 0, 1),
+    ]:
+        azimuth = np.degrees(np.arccos(np.cos(angle) / np.cos(np.radians(elevation))))
+        position = _position(azimuth, elevation, 60)
+        full = _draw(position, 40, **kwargs)
+        faded = _draw(position, 40, fade_angles=BINOCULAR_FADE_2025, **kwargs)
+        assert full.any()
+        np.testing.assert_allclose(faded, full * expected, atol=1e-6)
+
+
+def test_fade_uses_highest_contrast_of_overlapping_spheres():
+    # same direction, one sphere hidden by the fade of a closer angle
+    a, b = _position(22, 0, 60), _position(27, 0, 60)
+    x, y, z = np.stack([a, b], axis=1)
+    kwargs = dict(resolution=1, fade_angles=BINOCULAR_FADE_2025)
+    both, _ = draw_spheres(x, y, z, 40, **kwargs)
+    expected = np.maximum(_draw(a, 40, **kwargs), _draw(b, 40, **kwargs))
+    np.testing.assert_allclose(both, expected)
+
+
+def _single_sphere_recording():
+    """trials_df, vs_df and param log of a trial with one sphere at closest approach."""
     trials_df = pd.DataFrame(
         {
             "imaging_harptime_stim_start": [0.0],
@@ -100,16 +139,55 @@ def test_regenerate_frames_supersample():
     params = pd.DataFrame(
         {"HarpTime": [0.5], "Radius": [40.0], "X": [40.0], "Y": [0.0], "Z": [0.0]}
     )
-    kwargs = dict(
-        frame_times=[1.0],
-        trials_df=trials_df,
-        vs_df=vs_df,
-        param_logger=params,
-        resolution=5,
-        supersample=5,
-    )
-    frames = regenerate_frames(output_datatype="float32", **kwargs)
-    expected = _draw((40, 0, 0), 40, resolution=5, supersample=5)
+    return trials_df, vs_df, params
+
+
+@pytest.mark.parametrize(
+    "options, dtype",
+    [
+        ({}, "int16"),
+        ({"supersample": 5}, "float32"),
+        ({"fade_angles": BINOCULAR_FADE_2025}, "float32"),
+    ],
+)
+def test_regenerate_frames_datatype(options, dtype):
+    trials_df, vs_df, params = _single_sphere_recording()
+    args = ([1.0], trials_df, vs_df, params)
+    frames = regenerate_frames(*args, resolution=5, **options)
+    assert frames.dtype == dtype
+    expected = _draw((40, 0, 0), 40, resolution=5, **options)
     np.testing.assert_allclose(frames[0], expected, rtol=1e-6)
-    with pytest.raises(ValueError, match="floating point"):
-        regenerate_frames(output_datatype="int16", **kwargs)
+    if options:
+        with pytest.raises(ValueError, match="floating point"):
+            regenerate_frames(*args, resolution=5, output_datatype="int16", **options)
+
+
+@pytest.mark.parametrize(
+    "options, dtype",
+    [
+        ({}, "int16"),
+        ({"supersample": 5}, "float32"),
+        ({"supersample": 5, "fade_angles": BINOCULAR_FADE_2025}, "float32"),
+    ],
+)
+def test_regenerate_frames_all_recordings_passes_options(monkeypatch, options, dtype):
+    trials_df, vs_df, params = _single_sphere_recording()
+    # sphere in the fade zone
+    params[["X", "Y", "Z"]] = [_position(23, 0, 100)]
+    vs_df["OriginalSize"] = 0.087
+    imaging_df = pd.DataFrame({"imaging_harptime": [1.0]})
+    recording = pd.Series({"protocol": "SpheresPermTubeReward"})
+    recordings = pd.DataFrame({"name": ["S_R1_SpheresPermTubeReward"]})
+    monkeypatch.setattr(spheres.flz, "get_entity", lambda **kw: {"id": "s"})
+    monkeypatch.setattr(spheres.flz, "get_entities", lambda **kw: recordings)
+    monkeypatch.setattr(
+        spheres,
+        "_process_single_recording_for_session",
+        lambda *a, **kw: (vs_df, imaging_df, trials_df, params, recording, None),
+    )
+    frames, _ = spheres.regenerate_frames_all_recordings(
+        "S", flexilims_session=object(), resolution=5, **options
+    )
+    assert frames.dtype == dtype
+    expected = _draw(_position(23, 0, 100), 40, resolution=5, **options)
+    np.testing.assert_allclose(frames[0], expected, rtol=1e-6)
