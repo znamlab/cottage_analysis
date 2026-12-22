@@ -702,6 +702,7 @@ def regenerate_frames_all_recordings(
     time_offset=0.0,
     verbose=True,
     supersample=1,
+    fade_angles=None,
 ):
     """Concatenate regenerated frames for all recordings in a session.
 
@@ -742,6 +743,9 @@ def regenerate_frames_all_recordings(
             frames are float32 and contain the fraction of each pixel covered by spheres,
             otherwise they are binary int16. Use it when spheres can be smaller than
             `resolution`. Defaults to 1.
+        fade_angles ([float, float]): angles from straight ahead (degrees) between which
+            spheres fade in, `stimulus_reconstruction.BINOCULAR_FADE_2025` for the
+            recordings made since February 2025. Frames are float32. Defaults to None.
 
     Returns:
         (np.array, pd.DataFrame): tuple, one concatenated regenerated frames for all
@@ -828,10 +832,10 @@ def regenerate_frames_all_recordings(
                 sphere_size=sphere_size,
                 azimuth_limits=(-120, 120),
                 elevation_limits=(-40, 40),
-                output_datatype="float32" if supersample > 1 else "int16",
                 output=None,
                 separate_depths=separate_depth,
                 supersample=supersample,
+                fade_angles=fade_angles,
                 verbose=verbose,
                 # flip_x=True,
             )
