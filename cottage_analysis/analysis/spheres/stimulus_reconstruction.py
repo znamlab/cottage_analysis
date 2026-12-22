@@ -30,6 +30,26 @@ def cartesian_to_spherical(x, y, z):
     return radius, azimuth, elevation
 
 
+def _unit_vectors(azimuth, elevation):
+    """Unit vectors pointing to azimuth (0 in front, clockwise) and elevation (radians)
+
+    Args:
+        azimuth (np.array): azimuths, 1D
+        elevation (np.array): elevations, same shape as azimuth
+
+    Returns:
+        vectors (np.array): x (right), y (up), z (front) directions, (n, 3)
+    """
+    return np.stack(
+        [
+            np.sin(azimuth) * np.cos(elevation),
+            np.sin(elevation),
+            np.cos(azimuth) * np.cos(elevation),
+        ],
+        axis=1,
+    )
+
+
 def draw_spheres(
     sphere_x,
     sphere_y,
@@ -45,13 +65,16 @@ def draw_spheres(
     Given the positions of the spheres relative to the mouse and the corridor depth,
     recreate a single frame
 
+    Pixel `i` covers `[i, i + 1) * resolution` from the lower limit of the display and is
+    sampled at its centre. Spheres smaller than a pixel can fall between samples.
+
     Args:
         sphere_x (np.array): X positions for all spheres on the frame
         sphere_y (np.array): Y positions for all spheres on the frame
         sphere_z (np.array): Z positions for all spheres on the frame
         depth (float): Depth for that corridor. Used for size adjustement
         resolution (float): size of a pixel in degrees
-        sphere_size (float): size of a sphere in degrees
+        sphere_size (float): diameter of a sphere at closest approach, in degrees
         azimuth_limits ([float, float]): Minimum and maximum azimuth of the display
         elevation_limits ([float, float]): Minimum and maximum elevation of the display
 
@@ -79,18 +102,22 @@ def draw_spheres(
     if not np.any(in_screen):
         return None, 0
 
-    # convert `in_screen` spheres in pixel space
-    az_on_screen = (az_compas[in_screen] - azimuth_limits[0]) / resolution
-    el_on_screen = (elevation[in_screen] - elevation_limits[0]) / resolution
     if np.any(radius[in_screen] < depth * 0.95):  # allow 5% of rounding error
         raise ValueError("Radius values are too small compared to depth")
-    size = depth / radius[in_screen] * sphere_size / resolution
+    # `sphere_size` is a diameter, we need the angular radius
+    angular_radius = np.radians(depth / radius[in_screen] * sphere_size / 2)
 
-    xx, yy = np.meshgrid(np.arange(azi_n), np.arange(ele_n))
-    xx = np.outer(xx.reshape(-1), np.ones(len(az_on_screen)))
-    yy = np.outer(yy.reshape(-1), np.ones(len(el_on_screen)))
-    ok = (xx - az_on_screen) ** 2 + (yy - el_on_screen) ** 2 - size**2
-    ok = ok <= 0
+    # A pixel is in a sphere if the angle between their directions is less than the
+    # angular radius. Distances in azimuth/elevation would make spheres too narrow away
+    # from the horizon, where a degree of azimuth is less than a degree of visual angle.
+    azi_px = np.radians(azimuth_limits[0] + (np.arange(azi_n) + 0.5) * resolution)
+    ele_px = np.radians(elevation_limits[0] + (np.arange(ele_n) + 0.5) * resolution)
+    azi_px, ele_px = np.meshgrid(azi_px, ele_px)
+    pixels = _unit_vectors(azi_px.reshape(-1), ele_px.reshape(-1))
+    spheres = _unit_vectors(
+        np.radians(az_compas[in_screen]), np.radians(elevation[in_screen])
+    )
+    ok = pixels @ spheres.T >= np.cos(angular_radius)
     # When plotting output, the origin (for lowest azimuth and elevation) is at lower left
     frame = np.any(ok, axis=1).reshape((ele_n, azi_n))
     return frame, np.sum(in_screen)
@@ -166,7 +193,7 @@ def regenerate_frames(
         time_column (str): Name of the column containing timing information in
             dataframes (Default: 'HarpTime')
         resolution (float): size of a pixel in degrees
-        sphere_size (float): size of a sphere in degrees
+        sphere_size (float): diameter of a sphere at closest approach, in degrees
         azimuth_limits ([float, float]): Minimum and maximum azimuth of the display
         elevation_limits ([float, float]): Minimum and maximum elevation of the display
         verbose (bool): Print information
