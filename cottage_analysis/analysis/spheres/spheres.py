@@ -575,6 +575,7 @@ def regenerate_frames_all_recordings(
     time_offset=0.0,
     verbose=True,
     add_spikes=False,
+    supersample=1,
 ):
     """Concatenate regenerated frames for all recordings in a session.
 
@@ -612,6 +613,10 @@ def regenerate_frames_all_recordings(
         verbose (bool): if True, print progress. Defaults to True.
         add_spikes (bool): if True, also load the suite2p spikes in imaging_df.spks.
             Defaults to False.
+        supersample (int): number of samples per pixel along each axis. If more than 1,
+            frames are float32 and contain the fraction of each pixel covered by spheres,
+            otherwise they are binary int16. Use it when spheres can be smaller than
+            `resolution`. Defaults to 1.
 
     Returns:
         (np.array, pd.DataFrame): tuple, one concatenated regenerated frames for all
@@ -698,9 +703,10 @@ def regenerate_frames_all_recordings(
                 sphere_size=sphere_size,
                 azimuth_limits=(-120, 120),
                 elevation_limits=(-40, 40),
-                output_datatype="int16",
+                output_datatype="float32" if supersample > 1 else "int16",
                 output=None,
                 separate_depths=separate_depth,
+                supersample=supersample,
                 verbose=verbose,
                 # flip_x=True,
             )

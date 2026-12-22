@@ -59,14 +59,18 @@ def draw_spheres(
     sphere_size=10,
     azimuth_limits=(-120, 120),
     elevation_limits=(-40, 40),
+    supersample=1,
 ):
     """Recreate stimulus for a single frame from corrected sphere position
 
     Given the positions of the spheres relative to the mouse and the corridor depth,
     recreate a single frame
 
-    Pixel `i` covers `[i, i + 1) * resolution` from the lower limit of the display and is
-    sampled at its centre. Spheres smaller than a pixel can fall between samples.
+    Pixel `i` covers `[i, i + 1) * resolution` from the lower limit of the display. By
+    default it is sampled at its centre only, and spheres smaller than a pixel can fall
+    between samples. With `supersample` > 1, it is sampled on a regular grid of
+    `supersample` x `supersample` points and the output is the fraction of these points
+    covered by spheres.
 
     Args:
         sphere_x (np.array): X positions for all spheres on the frame
@@ -77,9 +81,12 @@ def draw_spheres(
         sphere_size (float): diameter of a sphere at closest approach, in degrees
         azimuth_limits ([float, float]): Minimum and maximum azimuth of the display
         elevation_limits ([float, float]): Minimum and maximum elevation of the display
+        supersample (int): number of samples per pixel along each axis. Defaults to 1.
 
     Returns:
         virtual_screen (np.array): an array of [elevation, azimuth] with spheres added.
+            Boolean if `supersample` is 1, fraction of each pixel covered otherwise.
+        n_spheres (int): number of spheres with their centre on the screen.
 
     """
 
@@ -110,8 +117,10 @@ def draw_spheres(
     # A pixel is in a sphere if the angle between their directions is less than the
     # angular radius. Distances in azimuth/elevation would make spheres too narrow away
     # from the horizon, where a degree of azimuth is less than a degree of visual angle.
-    azi_px = np.radians(azimuth_limits[0] + (np.arange(azi_n) + 0.5) * resolution)
-    ele_px = np.radians(elevation_limits[0] + (np.arange(ele_n) + 0.5) * resolution)
+    step = resolution / supersample
+    azi_px = azimuth_limits[0] + (np.arange(azi_n * supersample) + 0.5) * step
+    ele_px = elevation_limits[0] + (np.arange(ele_n * supersample) + 0.5) * step
+    azi_px, ele_px = np.radians(azi_px), np.radians(ele_px)
     azi_px, ele_px = np.meshgrid(azi_px, ele_px)
     pixels = _unit_vectors(azi_px.reshape(-1), ele_px.reshape(-1))
     spheres = _unit_vectors(
@@ -119,7 +128,9 @@ def draw_spheres(
     )
     ok = pixels @ spheres.T >= np.cos(angular_radius)
     # When plotting output, the origin (for lowest azimuth and elevation) is at lower left
-    frame = np.any(ok, axis=1).reshape((ele_n, azi_n))
+    frame = np.any(ok, axis=1).reshape((ele_n * supersample, azi_n * supersample))
+    if supersample > 1:
+        frame = frame.reshape(ele_n, supersample, azi_n, supersample).mean(axis=(1, 3))
     return frame, np.sum(in_screen)
 
 
@@ -178,6 +189,7 @@ def regenerate_frames(
     output=None,
     return_sphere_number=False,
     separate_depths=None,
+    supersample=1,
 ):
     """Regenerate frames of sphere stimulus
 
@@ -205,7 +217,9 @@ def regenerate_frames(
             each frame. Defaults to False.
         separate_depths (list): List of depths to separate. If None, all depths are
             put on the same frame. Defaults to None.
-
+        supersample (int): number of samples per pixel along each axis, see
+            `draw_spheres`. If more than 1, the output is the fraction of each pixel
+            covered by spheres and must have a floating point datatype. Defaults to 1.
 
     Returns:
         virtual_screen (np.array): an array of [elevation, azimuth] with spheres added.
@@ -230,6 +244,8 @@ def regenerate_frames(
         output = np.zeros(out_shape, dtype=output_datatype)
     else:
         assert output.shape == out_shape
+    if supersample > 1 and not np.issubdtype(output.dtype, np.floating):
+        raise ValueError("Output must be floating point if supersample > 1")
     if return_sphere_number:
         if separate_depths is not None:
             n_spheres_per_frame = np.zeros(
@@ -301,6 +317,7 @@ def regenerate_frames(
                 sphere_size=float(sphere_size),
                 azimuth_limits=np.array(azimuth_limits, dtype=float),
                 elevation_limits=np.array(elevation_limits, dtype=float),
+                supersample=supersample,
             )
             if return_sphere_number:
                 if separate_depths is not None:

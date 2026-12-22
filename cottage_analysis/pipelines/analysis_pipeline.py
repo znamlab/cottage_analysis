@@ -42,6 +42,7 @@ def fit_session_rfs(
     photodiode_protocol=5,
     check_nrois=True,
     use_col="dffs",
+    supersample=1,
 ):
     """RF fits of one session, as in the analysis pipeline.
 
@@ -61,6 +62,8 @@ def fit_session_rfs(
         check_nrois (bool): check that neurons_df has one row per ROI. Defaults to True.
         use_col (str): response used for the fits, "dffs" or "spks" (suite2p spikes).
             Defaults to "dffs".
+        supersample (int): number of stimulus samples per 5 deg pixel along each axis,
+            see `spheres.regenerate_frames_all_recordings`. Defaults to 1.
 
     Returns:
         pd.DataFrame: neurons_df with the RF columns.
@@ -88,6 +91,7 @@ def fit_session_rfs(
             verbose=False,
             resolution=5,
             add_spikes=use_col == "spks",
+            supersample=supersample,
         )
 
         print(f"Fitting RF{sfx}...")
