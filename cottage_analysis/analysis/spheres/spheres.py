@@ -701,6 +701,7 @@ def regenerate_frames_all_recordings(
     do_regenerate_frames=True,
     time_offset=0.0,
     verbose=True,
+    supersample=1,
 ):
     """Concatenate regenerated frames for all recordings in a session.
 
@@ -737,6 +738,10 @@ def regenerate_frames_all_recordings(
             which the stimulus is reconstructed, e.g. to sample within the frame.
             Defaults to 0.
         verbose (bool): if True, print progress. Defaults to True.
+        supersample (int): number of samples per pixel along each axis. If more than 1,
+            frames are float32 and contain the fraction of each pixel covered by spheres,
+            otherwise they are binary int16. Use it when spheres can be smaller than
+            `resolution`. Defaults to 1.
 
     Returns:
         (np.array, pd.DataFrame): tuple, one concatenated regenerated frames for all
@@ -823,9 +828,10 @@ def regenerate_frames_all_recordings(
                 sphere_size=sphere_size,
                 azimuth_limits=(-120, 120),
                 elevation_limits=(-40, 40),
-                output_datatype="int16",
+                output_datatype="float32" if supersample > 1 else "int16",
                 output=None,
                 separate_depths=separate_depth,
+                supersample=supersample,
                 verbose=verbose,
                 # flip_x=True,
             )
